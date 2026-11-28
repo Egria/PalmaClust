@@ -13,7 +13,7 @@ def knn_graph_from_binary_B(
     euclidean_similarity: str = "reciprocal",  # when metric='euclidean' and return_distance=False: 'reciprocal' | 'gaussian'
     euclidean_sigma: float | None = None,      # sigma for gaussian similarity; if None, auto (median k-NN distance)
     n_jobs: int | None = None          # passed to sklearn NearestNeighbors when metric='euclidean'
-) -> tuple[sp.csr_matrix, np.ndarray]:
+) -> sp.csr_matrix:
     """
     Build a sparse kNN graph from a feature matrix (features x cells).
 
@@ -50,8 +50,6 @@ def knn_graph_from_binary_B(
     -------
     W : csr_matrix
         (n_cells x n_cells) symmetric kNN graph. Data are similarities by default, or distances if return_distance=True.
-    zero_cells : np.ndarray (bool)
-        Mask of cells with zero active features (for Jaccard) or zero-norm (for Euclidean).
     """
     if not sp.isspmatrix_csr(B_features_x_cells):
         B_features_x_cells = B_features_x_cells.tocsr(copy=False)
@@ -69,7 +67,10 @@ def knn_graph_from_binary_B(
 
     # ---------- Branch 1: Jaccard (set-overlap on binary detection) ----------
     if metric == "jaccard":
-        B = X.copy()
+        if not ensure_binary and np.any(X.data != 1):
+            raise ValueError("ensure_binary=False requires binary features")
+        # Sparse dot retains input dtype: int8 overflows above 127 shared genes.
+        B = X.astype(np.int32, copy=True)
         if ensure_binary and B.data.size:
             B.data[:] = 1  # in-place binarization of data without densifying
         # Precompute transpose for intersections
@@ -147,7 +148,7 @@ def knn_graph_from_binary_B(
         # If n_cells == 0 or 1, handle trivially
         if n_cells <= 1 or n_neighbors <= 1:
             W = sp.csr_matrix((n_cells, n_cells), dtype=np.float64)
-            return W, zero_cells
+            return W
 
         nn = NearestNeighbors(
             n_neighbors=n_neighbors,
@@ -156,7 +157,7 @@ def knn_graph_from_binary_B(
             n_jobs=n_jobs
         )
         nn.fit(X)  # CSR is supported
-        dists, nbrs = nn.kneighbors(return_distance=True)
+        dists, nbrs = nn.kneighbors(X, return_distance=True)
 
         # Optional sigma for gaussian similarity
         if not return_distance and euclidean_similarity == "gaussian":
@@ -177,9 +178,9 @@ def knn_graph_from_binary_B(
             di = dists[i].astype(np.float64, copy=False)
 
             # Remove self if present at position 0
-            if idx.size and idx[0] == i:
-                idx = idx[1:]
-                di = di[1:]
+            keep = idx != i
+            idx = idx[keep]
+            di = di[keep]
 
             if idx.size == 0:
                 continue
@@ -216,7 +217,8 @@ def knn_graph_from_binary_B(
     else:
         raise ValueError("metric must be 'jaccard' or 'euclidean'")
 
-    A.eliminate_zeros()
+    if not (return_distance and metric in ("euclidean", "l2")):
+        A.eliminate_zeros()
     AT = A.T.tocsr(copy=False)
 
     # ---- Symmetrize (operate in whatever domain A is currently in: similarity if return_distance=False, else distance) ----

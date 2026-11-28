@@ -1,3 +1,5 @@
+from ..parameters import DEFAULT_RANDOM_SEED
+from .common import local_embedding as _pca_from_rows, cosine_graph as _knn_graph_cosine
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -94,55 +96,16 @@ def _arctan_center_transform_rows(X_rows_csr: sp.csr_matrix) -> sp.csr_matrix:
     X_rows_csr.eliminate_zeros()
     return X_rows_csr
 
-def _pca_from_rows(X_rows: sp.csr_matrix, n_components: int = 25, random_state: int = 0) -> np.ndarray:
-    """
-    PCA on genes×cells sparse: compute SVD on cells×genes (transpose).
-    Returns dense (cells × n_components), L2-normalized rows.
-    """
-    X_cg = X_rows.T  # cells × genes
-    svd = TruncatedSVD(n_components=n_components, random_state=random_state)
-    Z = svd.fit_transform(X_cg)  # dense
-    Z = normalize(Z, norm="l2", axis=1, copy=False)
-    return Z
 
-def _knn_graph_cosine(X: np.ndarray, k: int = 20, mode: str = "union") -> sp.csr_matrix:
-    """
-    Build cosine kNN graph from dense features X (cells × d).
-    Returns symmetric CSR similarity graph with weights = 1 - cosine distance.
-    """
-    n = X.shape[0]
-    nbrs = NearestNeighbors(n_neighbors=min(k+1, n), metric="cosine", algorithm="auto", n_jobs=-1)
-    nbrs.fit(X)
-    dist, idx = nbrs.kneighbors(X, return_distance=True)
-    # drop self (first neighbor)
-    dist = dist[:, 1:]; idx = idx[:, 1:]
-    sim = 1.0 - dist
-    rows = np.repeat(np.arange(n, dtype=np.int64), idx.shape[1])
-    cols = idx.ravel()
-    dat  = sim.ravel()
-    A = sp.csr_matrix((dat, (rows, cols)), shape=(n, n))
-    if mode == "union":
-        A = A.maximum(A.T)
-    elif mode == "mutual":
-        A = A.minimum(A.T)
-    else:
-        raise ValueError("mode must be 'union' or 'mutual'")
-    A.setdiag(0.0); A.eliminate_zeros()
-    # Row-normalize (SNN-like smoothing can be added if desired)
-    rs = np.asarray(A.sum(axis=1)).ravel()  # row sums
-    inv = 1.0 / np.maximum(rs, 1e-12)  # avoid divide-by-zero
-    Dinv = sp.diags(inv)
-    A = Dinv @ A
-    return A
 
-def _leiden_from_similarity(A: sp.csr_matrix, resolution: float = 1.5, seed: int = 0) -> np.ndarray:
+def _leiden_from_similarity(A: sp.csr_matrix, resolution: float = 1.5, seed: int = DEFAULT_RANDOM_SEED, n_iterations: int = -1) -> np.ndarray:
     """Leiden on a symmetric similarity graph A; returns labels."""
     import igraph as ig, leidenalg as la
     C = sp.triu(A, k=1, format="coo")
     g = ig.Graph(n=A.shape[0], edges=list(zip(C.row.tolist(), C.col.tolist())), directed=False)
     g.es["weight"] = C.data.tolist()
     part = la.find_partition(g, la.RBConfigurationVertexPartition, weights="weight",
-                             resolution_parameter=resolution, n_iterations=-1, seed=seed)
+                             resolution_parameter=resolution, n_iterations=n_iterations, seed=seed)
     return np.array(part.membership, dtype=int)
 
 def _internal_connectivity(A: sp.csr_matrix, S_idx: np.ndarray) -> float:
@@ -191,7 +154,7 @@ def _marker_auc_logfc(X_rows: sp.csr_matrix, genes_idx: np.ndarray, S_mask: np.n
 
 def _bootstrap_stability(A_full: sp.csr_matrix, base_S_mask: np.ndarray,
                          n_boot: int = 20, frac: float = 0.8,
-                         resolution: float = 1.5, seed: int = 0) -> float:
+                         resolution: float = 1.5, seed: int = DEFAULT_RANDOM_SEED, n_iterations: int = -1) -> float:
     """
     Fast stability: subgraph bootstraps on A_full.
     For each bootstrap, cluster subgraph; take cluster with max Jaccard vs S∩U; average Jaccard.
@@ -201,10 +164,10 @@ def _bootstrap_stability(A_full: sp.csr_matrix, base_S_mask: np.ndarray,
     base_idx = np.flatnonzero(base_S_mask)
     Jacc = []
     for b in range(n_boot):
-        m = int(max(5, np.ceil(frac * n)))
+        m = min(n, int(max(5, np.ceil(frac * n))))
         U = np.sort(rng.choice(n, size=m, replace=False))
         A_sub = A_full[U][:, U]
-        labs = _leiden_from_similarity(A_sub, resolution=resolution, seed=seed + b + 1)
+        labs = _leiden_from_similarity(A_sub, resolution=resolution, seed=seed, n_iterations=n_iterations)
         # map cluster with best Jaccard to S∩U
         S_U_mask = np.isin(U, base_idx)
         if not S_U_mask.any():
@@ -245,8 +208,15 @@ def detect_rare_B2(
     stab_bootstrap: int = 20,
     stab_frac: float = 0.8,
     stab_min: float = 0.5,        # mean bootstrap Jaccard ≥ 0.5
-    random_state: int = 0,
-    output_path: str = '.'
+    random_state: int = DEFAULT_RANDOM_SEED,
+    output_path: str = '.',
+    svd_options: dict | None = None,
+    knn_mode: str = "union",
+    knn_n_jobs: int = 1,
+    knn_row_normalize: bool = True,
+    leiden_n_iterations: int = -1,
+    size_min_floor: int = 10,
+    size_min_fraction_total: float = 0.003,
 ):
     """
     B2-band rare-pass A inside each major cluster (3–1% band).
@@ -266,7 +236,7 @@ def detect_rare_B2(
 
     # Decide absolute min size
     N_total = n_cells
-    size_abs = max(10, int(np.ceil(0.003 * N_total))) if size_min_abs is None else int(size_min_abs)
+    size_abs = max(size_min_floor, int(np.ceil(size_min_fraction_total * N_total))) if size_min_abs is None else int(size_min_abs)
 
     # current labels to update
     labels_out = pd.Series(labels_major.copy(), index=np.arange(n_cells), dtype=object)
@@ -275,8 +245,8 @@ def detect_rare_B2(
 
     # process each parent cluster C
     parents = pd.Index(pd.Series(labels_major, dtype=object).unique())
-    rng = np.random.default_rng(random_state)
     child_counter = 0
+    embedding_records = []
 
     for parent in parents:
         cell_idx = np.flatnonzero(labels_major == parent)
@@ -303,10 +273,14 @@ def detect_rare_B2(
             X_loc = sp.diags(wv) @ X_loc
 
         # PCA (cells × n_pcs) with L2 norm
-        Z = _pca_from_rows(X_loc, n_components=n_pcs, random_state=random_state)
+        Z = _pca_from_rows(X_loc, n_components=n_pcs, random_state=random_state, **(svd_options or {}))
+
+        embedding_records.append(dict(parent=parent, n_cells=cell_idx.size, n_genes=X_loc.shape[0],
+                                      requested_n_pcs=n_pcs, used_n_pcs=Z.shape[1],
+                                      requested_k=k_knn, used_k=min(k_knn, cell_idx.size-1)))
 
         # local graph from Z (cosine kNN, union)
-        A_loc = _knn_graph_cosine(Z, k=k_knn, mode="union")
+        A_loc = _knn_graph_cosine(Z, k=k_knn, mode=knn_mode, n_jobs=knn_n_jobs, row_normalize=knn_row_normalize)
 
         # optional hybrid with global graph restricted to C
         if A_global is not None:
@@ -320,7 +294,7 @@ def detect_rare_B2(
         np.maximum(A_loc.data, 0, out=A_loc.data)  # set negatives to 0 (in-place)
         A_loc.eliminate_zeros()
         # Local Leiden to propose splits
-        lab_local = _leiden_from_similarity(A_loc, resolution=resolution, seed=random_state)
+        lab_local = _leiden_from_similarity(A_loc, resolution=resolution, seed=random_state, n_iterations=leiden_n_iterations)
         parts = np.unique(lab_local)
 
         # evaluate each candidate child S ⊂ C (skip the largest if desired? we keep all and test)
@@ -364,7 +338,7 @@ def detect_rare_B2(
             # bootstrap stability on the same local graph
             stab = _bootstrap_stability(A_loc, S_mask_local,
                                         n_boot=stab_bootstrap, frac=stab_frac,
-                                        resolution=resolution, seed=random_state)
+                                        resolution=resolution, seed=random_state, n_iterations=leiden_n_iterations)
             if stab < stab_min:
                 rows_report.append({
                     "parent": parent, "child_label": None, "size": S_size,
@@ -385,6 +359,7 @@ def detect_rare_B2(
             })
 
 
+    pd.DataFrame(embedding_records, columns=["parent", "n_cells", "n_genes", "requested_n_pcs", "used_n_pcs", "requested_k", "used_k"]).to_csv(f"{output_path}/refine_b2_embeddings.csv", index=False)
     report = pd.DataFrame(rows_report)
     report.to_csv(f"{output_path}/refine_b2.csv", index=True, header=True)
     return labels_out.to_numpy(dtype=object), report

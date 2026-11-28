@@ -9,7 +9,8 @@ def jaccard_radius_graph_blockwise(B: sp.csr_matrix, eps: float, block: int = 20
     Exact ε-radius graph for binary CSR (cells x features), built blockwise.
     Returns CSR with edge weights = Jaccard distance for pairs with dist <= eps.
     """
-    B = B.tocsr(copy=False); B.sort_indices()
+    B = B.tocsr(copy=True); B.eliminate_zeros(); B.sort_indices()
+    B.data = np.ones(B.nnz, dtype=np.float64)
     n = B.shape[0]
     r = np.diff(B.indptr).astype(np.int64)
     zero_rows = (r == 0)
@@ -21,7 +22,7 @@ def jaccard_radius_graph_blockwise(B: sp.csr_matrix, eps: float, block: int = 20
         i1 = min(n, i0 + block)
         Bi = B[i0:i1, :]
         C = Bi.dot(BT).tocsr(copy=False)  # intersections for this block
-        C.setdiag(0); C.eliminate_zeros()
+        C.eliminate_zeros()
         indptr, indices, data = C.indptr, C.indices, C.data
         r_block = r[i0:i1]
 
@@ -33,7 +34,7 @@ def jaccard_radius_graph_blockwise(B: sp.csr_matrix, eps: float, block: int = 20
             inter = data[beg:end].astype(np.int64, copy=False)
             unions = r_block[ii] + r[js] - inter
             d = 1.0 - (inter / unions)
-            keep = d <= eps
+            keep = (d <= eps) & (js != i0 + ii)
             if np.any(keep):
                 rows_all.append(np.full(keep.sum(), i0 + ii, dtype=np.int64))
                 cols_all.append(js[keep])
@@ -51,3 +52,4 @@ def jaccard_radius_graph_blockwise(B: sp.csr_matrix, eps: float, block: int = 20
 
     G = sp.csr_matrix((dist, (rows, cols)), shape=(n, n))
     return G
+

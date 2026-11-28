@@ -11,3 +11,5 @@ leidenalg
 igraph
 anndata
 scanpy
+
+threadpoolctl

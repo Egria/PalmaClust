@@ -1,3 +1,4 @@
+from ..parameters import DEFAULT_RANDOM_SEED
 import random
 import numpy as np
 import scipy.sparse as sp
@@ -11,7 +12,7 @@ def louvain_from_radius_graph_inplace(
     batch_edges: int = 1_000_000,      # edges per batch pushed to igraph
     resolution_like: float | None = None,  # None or >0; 1.0 ≈ neutral; >1 finer, <1 coarser (heuristic via loops)
     loops_strategy: str = "degree",    # 'degree' (loops ~ node strength) or 'uniform' (same loop weight)
-    seed: int = 0,
+    seed: int = DEFAULT_RANDOM_SEED,
     return_levels: bool = False        # set True to obtain Louvain hierarchy
 ):
     """
@@ -25,14 +26,7 @@ def louvain_from_radius_graph_inplace(
              (or list of VertexClustering if return_levels=True)
     """
     # --- RNG (igraph has its own RNG depending on version) ---
-    random.seed(seed)
-    try:
-        ig.random.seed(seed)  # igraph >=0.10
-    except Exception:
-        try:
-            ig.set_random_number_generator(ig.RandomState(seed))  # older igraph
-        except Exception:
-            pass
+    ig.set_random_number_generator(random.Random(seed))
 
     # --- ensure CSR & sorted indices ---
     if not sp.isspmatrix_csr(G):

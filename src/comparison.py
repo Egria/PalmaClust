@@ -21,7 +21,7 @@ def compare_clusters_filtered(
         missing = cells_f[np.flatnonzero(pos < 0)[:5]]
         raise ValueError(f"Some filtered cells not found in `cells`, e.g. {list(missing)} ...")
 
-    y_true_f = labels_all[pos].astype(object)  # ground truth for filtered cells
+    y_true_f = np.asarray(labels_all, dtype=object)[pos]  # ground truth for filtered cells
     y_pred_f = np.asarray(labels_f, dtype=str)
     n_f = y_pred_f.shape[0]
     if y_true_f.shape[0] != n_f:
@@ -155,3 +155,4 @@ def compare_clusters_filtered(
         f.write(f"ARI: {ari:0.4f}, NMI: {nmi:0.4f}\n")
 
     return tab, gt_breakdown, ari, nmi
+

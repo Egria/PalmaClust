@@ -12,8 +12,8 @@ def calc_gene_stats(
     params: Parameters,
     X_f: sp.csr_matrix,
     genes_f,  # pandas.Index or Series
-    gini_unbiased: bool = True,
-    log2_eps: float = 0.0,      # set 0.1 if you want the earlier (+0.1) behavior
+    gini_unbiased: bool | None = None,
+    log2_eps: float | None = None,      # set 0.1 if you want the earlier (+0.1) behavior
 ) -> pd.DataFrame:
     """
     EXACT per-gene stats on CSR (genes x cells):
@@ -21,6 +21,8 @@ def calc_gene_stats(
       - palma_a (Palma with alpha), exact
       - log2max = log2(max_count + log2_eps) using integer counts
     """
+    gini_unbiased = params.gini_unbiased if gini_unbiased is None else gini_unbiased
+    log2_eps = params.log2_eps if log2_eps is None else log2_eps
     if not sp.isspmatrix_csr(X_f):
         X_f = X_f.tocsr(copy=False)
     X_f.eliminate_zeros()
@@ -33,14 +35,14 @@ def calc_gene_stats(
     palma_a = np.empty(n_genes, dtype=np.float64)
     fano = np.empty(n_genes, dtype=np.float64)
     idf = np.empty(n_genes, dtype=np.float64)
-    max_counts = np.zeros(n_genes, dtype=np.int64)
+    max_counts = np.zeros(n_genes, dtype=np.float64)
 
     for i in range(n_genes):
         s, e = indptr[i], indptr[i + 1]
         v = data[s:e]  # strictly positive integer counts for gene i
         if e > s:
             # max from integers
-            max_counts[i] = int(v.max())
+            max_counts[i] = float(v.max())
             # exact Gini and Palma from sparse nonzeros + n_cells
             gini[i] = gini_index_sparse_exact(v, n_cells, unbiased=gini_unbiased)
             palma_a[i] = palma_ratio_from_sparse_nonzeros(

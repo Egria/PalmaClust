@@ -27,7 +27,8 @@ def select_genes(
         #k = max(1, min(n, k))
         #idx_k = np.argpartition(s, -k)[-k:]               # top-k (unordered)
         #idx_sorted = idx_k[np.argsort(s[idx_k])[::-1]]    # rank by score (desc)
-    selected_idx = blend_select_weighted_sum(gene_stats, nfeatures, blend_weights, idf_bar=idf_bar)
+    selected_idx = blend_select_weighted_sum(gene_stats, nfeatures, blend_weights, idf_bar=idf_bar, strict=True)
 
     return selected_idx, None#s[idx_sorted]
+
 
