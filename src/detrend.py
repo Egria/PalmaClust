@@ -14,8 +14,14 @@ def detrend(params: Parameters,gene_stats: pd.DataFrame) -> pd.DataFrame:
     gini = np.asarray(gene_stats['gini'], dtype=float)
     palma = np.asarray(gene_stats['palma'], dtype=float)
     #idf = np.asarray(gene_stats['idf'], dtype=float)
-    gini_d = lowess_twopass_detrending(log2max, gini)
-    palma_d = lowess_twopass_detrending(log2max, palma)
+    gini_d = lowess_twopass_detrending(
+        gini=gini, log2max=log2max, span=params.gini_lowess_span,
+        outlier=params.gini_lowess_outlier, iterations=params.lowess_iterations
+    ) if params.detrend_gini else gini.copy()
+    palma_d = lowess_twopass_detrending(
+        gini=palma, log2max=log2max, span=params.palma_lowess_span,
+        outlier=params.palma_lowess_outlier, iterations=params.lowess_iterations
+    ) if params.detrend_palma else palma.copy()
     gene_stats['gini_final'] = _rankp(pd.Series(gini_d))
     gene_stats['palma_final'] = _rankp(pd.Series(palma_d))
     gene_stats['fano_final'] = _rankp(gene_stats['fano'])
@@ -24,3 +30,4 @@ def detrend(params: Parameters,gene_stats: pd.DataFrame) -> pd.DataFrame:
     csv_path = os.path.join(params.output_folder, "gene_stats_detrend.csv")
     gene_stats.to_csv(csv_path,index=True, header=True)
     return gene_stats
+

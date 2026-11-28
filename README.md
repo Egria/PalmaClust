@@ -48,7 +48,7 @@ python main.py --config cfg/config_102580.json
 
 ### Run multiple configs (batch / glob)
 ```bash
-python main.py --config cfg/*.json
+python main.py --config cfg/config_102580.json cfg/config_94820.json
 ```
 
 ### Override config values without editing JSON
@@ -67,6 +67,22 @@ python main.py --config cfg/config_102580.json --set min_genes=200 --dry-run
 ---
 
 ## Configuration
+
+- [Complete configurable JSON template](cfg/config_all_parameters.json)
+- [All accepted fields and defaults](docs/CONFIG_REFERENCE.md)
+- [调参指南：参数含义、旧接口迁移、历史实验范围](docs/TUNING_GUIDE_ZH.md)
+
+The pipeline uses one `random_seed` (default 1453) for all stochastic steps.
+B2 PCA (`npca_b2`) and neighbors (`knn_b2`) are independent. Every run records
+its resolved configuration, input/source hashes, dependency versions and actual
+local embedding sizes. Unknown JSON fields now raise an error, including in
+`--dry-run`. Nonempty output directories require `overwrite_output=true` or a
+new path. Explicit `bands` and `band_weights` override their shorthand fields.
+
+This version corrects distance/affinity handling, LOWESS argument order and
+small-integer overflow in Jaccard intersections. It may change labels and scores
+relative to earlier code. Historical benchmark results have not been rerun as
+part of these changes. Preserve their original configurations and outputs.
 
 Parameters are loaded from `src/parameters.py`. Common keys include:
 
@@ -90,9 +106,9 @@ At minimum, set `raw_filename` and `output_folder`:
 }
 ```
 
-### Recommended “paper-style” starting config (example)
+### Example starting config
 
-The paper reports the following robust defaults across benchmarks:
+The following is an illustrative starting point, not a claim that these settings reproduce every reported benchmark:
 - QC filters: keep cells with ≥200 detected genes; keep genes expressed in ≥3 cells
 - Palma hyperparameters: (pt, pb) = (0.1, 0.8) with α = 1e-6
 - Feature set sizes: 1000 per metric
@@ -112,8 +128,6 @@ The paper reports the following robust defaults across benchmarks:
   "min_cells": 3,
   "min_genes": 200,
 
-  "method": "palma",
-
   "palma_alpha": 1e-6,
   "palma_upper": 0.1,
   "palma_lower": 0.8,
@@ -131,7 +145,12 @@ The paper reports the following robust defaults across benchmarks:
   "gini_balance": 0.1,
   "fano_balance": 0.4,
 
+  "random_seed": 1453,
+  "threads": 1,
+  "knn_k": 30,
+  "leiden_resolution": 1.0,
   "npca_b2": 20,
+  "knn_b2": 20,
   "mix_alpha_b2": 0.7
 }
 ```
@@ -164,9 +183,10 @@ Outputs are written under `output_folder` (created if missing). Depending on you
 - optional evaluation summaries (if ground-truth labels are available), e.g. ARI/NMI and per-type breakdowns
 - intermediate artifacts/plots (if enabled in your pipeline)
 
-> Implementation note: in `src/cell_identify.py`, a `result = pd.DataFrame({"label": labels_rf}, index=cells_f)` is created.
-> If you want a guaranteed label file, you can add:
-> `result.to_csv(os.path.join(params.output_folder, "labels.csv"))`
+The pipeline saves final labels and cell IDs to `refined_cluster_output.csv`.
+It also records the effective settings in `resolved_config.json`, the seed,
+threads, software versions and input/source hashes in `run_metadata.json`, and
+effective local SVD dimensions and neighbor counts in the refinement CSV files.
 
 ---
 
@@ -195,3 +215,16 @@ BibTeX (update DOI when available):
 
 - **Corresponding author / maintainer:** Shibiao Wan — swan@unmc.edu
 - For bugs and feature requests, please open a GitHub Issue.
+
+
+## Development checks
+
+```bash
+python -m pip install pytest
+python -m pytest -q
+```
+
+Tests include real small-h5ad pipeline repeats and graph/seed/configuration
+regressions. They do not replace the seven full benchmark runs. Existing marker
+logFC calculations in refinement can still emit log2 warnings on standardized
+negative values; their acceptance formula has not been changed by this update.

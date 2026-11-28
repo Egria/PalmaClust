@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-from src.cell_identify import cell_identify
+from src.parameters import Parameters, apply_overrides
 
 
 def _parse_kv_overrides(kv_list: List[str]) -> Dict[str, Any]:
@@ -51,8 +51,7 @@ def _load_json(path: Path) -> Dict[str, Any]:
 
 
 def _write_temp_config(base_cfg: Dict[str, Any], overrides: Dict[str, Any]) -> Path:
-    merged = dict(base_cfg)
-    merged.update(overrides)
+    merged = apply_overrides(base_cfg, overrides)
 
     # NamedTemporaryFile(delete=False) is more Windows-friendly.
     tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8")
@@ -116,7 +115,7 @@ def run_one_config(config_path: Path, overrides: Dict[str, Any], keep_temp: bool
     try:
         if dry_run:
             # Print the effective config and do not run.
-            effective_cfg = _load_json(effective_path)
+            effective_cfg = Parameters(effective_path).resolved_dict()
             print(f"--- Effective config ({effective_path}) ---")
             print(json.dumps(effective_cfg, indent=2, sort_keys=True))
             print("--- End effective config ---")
@@ -126,6 +125,7 @@ def run_one_config(config_path: Path, overrides: Dict[str, Any], keep_temp: bool
         if overrides:
             print(f"[INFO] Applied overrides via temp config: {effective_path}")
 
+        from src.cell_identify import cell_identify
         cell_identify(str(effective_path))
 
         print(f"[INFO] Done: {config_path}")
@@ -163,7 +163,7 @@ def build_argparser() -> argparse.ArgumentParser:
         nargs="*",
         default=[],
         help="Override config fields using key=value. Values can be JSON (numbers/bools/lists). "
-             "Example: --set output_folder=\"results/run1\" method=\"palma\" min_cells=5",
+             "Example: --set output_folder=\"results/run1\" random_seed=1453 min_cells=5",
     )
     p.add_argument(
         "--keep-temp",
@@ -204,3 +204,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

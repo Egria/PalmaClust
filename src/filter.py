@@ -89,7 +89,7 @@ def filter_counts(params: Parameters, X, genes, cells, save=True, save_prefix="f
         s, e = st2[i], en2[i]
         row_max[i] = float(d2[s:e].max()) if e > s else 0.0
 
-    log2maxs = np.log2(row_max + 0.1)
+    log2maxs = np.log2(row_max + params.filter_log2_eps)
     keep_gene2_within = (log2maxs >= log2_lo) & (log2maxs <= log2_hi)
     gene_ix2_within = np.flatnonzero(keep_gene2_within)
     if gene_ix2_within.size == 0:

@@ -72,7 +72,7 @@ def mix_knn_graphs(
     symmetrize: str = "none",         # 'none' | 'max' | 'mean' | 'min' | 'sum'
     drop_self_loops: bool = True,
     clip_range: Tuple[float,float] | None = None,   # clip mixed weights to a range
-    prune_topk: int | None = None,   # keep top-k neighbors per row after mixing (optional)
+    prune_topk: int | None = None,   # keep top-k per row before final symmetrization (optional)
     dtype = np.float64
 ) -> sp.csr_matrix:
     """
@@ -104,7 +104,7 @@ def mix_knn_graphs(
     clip_range : (lo, hi) or None
         Clip weights after mixing (e.g., to [0,1]). Set None to skip.
     prune_topk : int or None
-        If set, keep only the top-k edges per row after mixing + symmetrization.
+        If set, keep only the top-k edges per row after mixing and before symmetrization.
         Useful to maintain sparsity comparable to an input kNN.
     dtype : numpy dtype
         Output data type.
@@ -121,7 +121,7 @@ def mix_knn_graphs(
         raise ValueError("G_list is empty.")
     if weights.size != len(G_list):
         raise ValueError("weights length must match G_list length.")
-    if np.any(weights < 0):
+    if not np.all(np.isfinite(weights)) or np.any(weights < 0):
         raise ValueError("weights must be non-negative.")
 
     n = _as_csr(G_list[0]).shape[0]
@@ -139,7 +139,6 @@ def mix_knn_graphs(
         if w == 0.0:
             continue
         Gc = _as_csr(Gi).copy()  # shallow copy header, data view is fine (we alter .data)
-        Gc.eliminate_zeros()
         Gc = Gc.tocoo(copy=False)
 
         # To similarity if needed
@@ -151,6 +150,8 @@ def mix_knn_graphs(
                 np.clip(si, lo, hi, out=si)
             Gc.data = si
 
+        Gc.eliminate_zeros()
+
         # Per-graph normalization to put graphs on comparable scales
         if per_graph_normalize == "row_l1":
             # row normalize the COO: we need row sums
@@ -158,9 +159,9 @@ def mix_knn_graphs(
             tmp = sp.csr_matrix((Gc.data, (Gc.row, Gc.col)), shape=shape)
             rs = np.asarray(tmp.sum(axis=1)).ravel()
             # Guard divide-by-zero
-            nz = rs[tmp.row] > 0
+            nz = rs[Gc.row] > 0
             if nz.any():
-                Gc.data[nz] = Gc.data[nz] / rs[tmp.row[nz]]
+                Gc.data[nz] = Gc.data[nz] / rs[Gc.row[nz]]
             # else leave weights as-is for zero-sum rows
         elif per_graph_normalize == "max":
             m = float(Gc.data.max()) if Gc.data.size else 0.0
@@ -192,6 +193,10 @@ def mix_knn_graphs(
         W.setdiag(0.0)
     W.eliminate_zeros()
 
+    # Prune before symmetrizing: pruning afterwards breaks the undirected graph.
+    if prune_topk is not None:
+        W = _prune_topk_csr(W, int(prune_topk))
+
     # Symmetrize
     if symmetrize != "none":
         WT = W.T.tocsr(copy=False)
@@ -219,9 +224,6 @@ def mix_knn_graphs(
                 np.clip(W.data, lo, hi, out=W.data)
                 W.eliminate_zeros()
 
-    # Optional top-k pruning per row to keep kNN‑like sparsity
-    if prune_topk is not None:
-        W = _prune_topk_csr(W, int(prune_topk))
 
     W.sort_indices()
     return W

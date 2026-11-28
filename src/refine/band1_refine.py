@@ -1,3 +1,5 @@
+from ..parameters import DEFAULT_RANDOM_SEED
+from .common import local_embedding as _pca_from_rows, cosine_graph as _knn_graph_cosine
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -77,30 +79,7 @@ def _arctan_center_transform_rows(X_rows_csr: sp.csr_matrix) -> sp.csr_matrix:
     X_rows_csr.eliminate_zeros()
     return X_rows_csr
 
-def _pca_from_rows(X_rows: sp.csr_matrix, n_components: int = 15, random_state: int = 0) -> np.ndarray:
-    X_cg = X_rows.T
-    svd = TruncatedSVD(n_components=n_components, random_state=1453)#, random_state=random_state)
-    Z = svd.fit_transform(X_cg)
-    Z = normalize(Z, norm="l2", axis=1, copy=False)
-    return Z
 
-def _knn_graph_cosine(X: np.ndarray, k: int = 20, mode: str = "union") -> sp.csr_matrix:
-    n = X.shape[0]
-    nbrs = NearestNeighbors(n_neighbors=min(k+1, n), metric="cosine", n_jobs=-1)
-    nbrs.fit(X)
-    dist, idx = nbrs.kneighbors(X, return_distance=True)
-    dist = dist[:, 1:]; idx = idx[:, 1:]
-    sim = 1.0 - dist
-    rows = np.repeat(np.arange(n, dtype=np.int64), idx.shape[1])
-    cols = idx.ravel(); dat = sim.ravel()
-    A = sp.csr_matrix((dat, (rows, cols)), shape=(n, n))
-    A = A.maximum(A.T) if mode == "union" else A.minimum(A.T)
-    A.setdiag(0.0); A.eliminate_zeros()
-    # row-normalize
-    rs = np.asarray(A.sum(axis=1)).ravel()
-    Dinv = sp.diags(1.0 / np.maximum(rs, 1e-12))
-    A = Dinv @ A
-    return A
 
 def _internal_connectivity(A: sp.csr_matrix, S_idx: np.ndarray) -> float:
     if S_idx.size == 0: return 0.0
@@ -131,14 +110,14 @@ def _marker_auc_logfc(X_rows: sp.csr_matrix, genes_idx: np.ndarray, S_mask: np.n
 
 def _bootstrap_stability(A_full: sp.csr_matrix, base_S_mask: np.ndarray,
                          n_boot: int = 20, frac: float = 0.8,
-                         resolution: float = 1.5, seed: int = 0) -> float:
+                         resolution: float = 1.5, seed: int = DEFAULT_RANDOM_SEED, n_iterations: int = -1) -> float:
     import igraph as ig, leidenalg as la
     rng = np.random.default_rng(seed)
     n = A_full.shape[0]
     base_idx = np.flatnonzero(base_S_mask)
     J = []
     for b in range(n_boot):
-        m = int(max(5, np.ceil(frac * n)))
+        m = min(n, int(max(5, np.ceil(frac * n))))
         U = np.sort(rng.choice(n, size=m, replace=False))
         A_sub = A_full[U][:, U]
         C = sp.triu(A_sub, k=1, format="coo")
@@ -146,7 +125,7 @@ def _bootstrap_stability(A_full: sp.csr_matrix, base_S_mask: np.ndarray,
         g.es["weight"] = C.data.tolist()
         #la.set_rng_seed(seed + b + 1)
         part = la.find_partition(g, la.RBConfigurationVertexPartition, weights="weight",
-                                 resolution_parameter=resolution, n_iterations=-1, seed=seed)
+                                 resolution_parameter=resolution, n_iterations=n_iterations, seed=seed)
         labs = np.array(part.membership, dtype=int)
         S_U_mask = np.isin(U, base_idx)
         if not S_U_mask.any():
@@ -186,8 +165,16 @@ def detect_ultrarare_B1(
     propagate_border: bool = False,
     prop_steps: int = 2,           # number of random-walk steps for label propagation
     prop_pmin: float = 0.80,       # minimum probability to attach a border cell
-    random_state: int = 0,
-    output_path: str = '.'
+    random_state: int = DEFAULT_RANDOM_SEED,
+    output_path: str = '.',
+    svd_options: dict | None = None,
+    knn_mode: str = "union",
+    knn_n_jobs: int = 1,
+    knn_row_normalize: bool = True,
+    leiden_n_iterations: int = -1,
+    stability_resolution: float = 1.5,
+    parent_min_size: int = 20,
+    parent_size_margin: int = 5,
 ):
     """
     B1 seed-and-grow rare detector (0.1–1% band) inside each major cluster.
@@ -215,13 +202,13 @@ def detect_ultrarare_B1(
 
     labels_out = pd.Series(labels_major.copy(), index=np.arange(n_cells), dtype=object)
     report_rows = []
-    rng = np.random.default_rng(random_state)
     parents = pd.Index(pd.Series(labels_major, dtype=object).unique())
     child_counter = 0
+    embedding_records = []
 
     for parent in parents:
         C = np.flatnonzero(labels_major == parent)
-        if C.size < max(20, min_comp_size + 5):
+        if C.size < max(parent_min_size, min_comp_size + parent_size_margin):
             continue
 
         # local matrix: B1 genes × |C|
@@ -235,10 +222,14 @@ def detect_ultrarare_B1(
         X_loc = _zscore_cols(X_loc)
 
         # local embedding for graph (cells × n_pcs)
-        Z = _pca_from_rows(X_loc, n_components=n_pcs, random_state=random_state)
+        Z = _pca_from_rows(X_loc, n_components=n_pcs, random_state=random_state, **(svd_options or {}))
+
+        embedding_records.append(dict(parent=parent, n_cells=C.size, n_genes=X_loc.shape[0],
+                                      requested_n_pcs=n_pcs, used_n_pcs=Z.shape[1],
+                                      requested_k=k_knn, used_k=min(k_knn, C.size-1)))
 
         # local kNN cosine graph, row-normalized (this is A_B1)
-        A = _knn_graph_cosine(Z, k=k_knn, mode="union")  # similarity & row-stochastic
+        A = _knn_graph_cosine(Z, k=k_knn, mode=knn_mode, n_jobs=knn_n_jobs, row_normalize=knn_row_normalize)  # similarity & row-stochastic
 
         # rare score s = sum_g w_g * z_ig  (z_ig lives in X_loc; genes×cells)
         # compute efficiently: s = (w^T * X_loc)  -> shape (cells,)
@@ -318,7 +309,7 @@ def detect_ultrarare_B1(
             # bootstrap stability (stricter)
             stab = _bootstrap_stability(A, S_mask_local,
                                         n_boot=stab_bootstrap, frac=stab_frac,
-                                        resolution=1.5, seed=random_state)
+                                        resolution=stability_resolution, seed=random_state, n_iterations=leiden_n_iterations)
             if stab < stab_min:
                 report_rows.append({"parent": parent, "child_label": None, "size": int(comp.size),
                                     "accepted": False, "reason": f"stability<{stab_min:.2f}",
@@ -349,6 +340,7 @@ def detect_ultrarare_B1(
                 "accepted": True, "reason": "ok",
                 "frac_internal": f_int, "n_markers": n_mark, "stability": stab
             })
+    pd.DataFrame(embedding_records, columns=["parent", "n_cells", "n_genes", "requested_n_pcs", "used_n_pcs", "requested_k", "used_k"]).to_csv(f"{output_path}/refine_b1_embeddings.csv", index=False)
     report = pd.DataFrame(report_rows)
     report.to_csv(f"{output_path}/refine_b1.csv", index=True, header=True)
     return labels_out.to_numpy(dtype=object), report

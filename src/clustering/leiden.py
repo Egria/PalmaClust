@@ -1,3 +1,4 @@
+from ..parameters import DEFAULT_RANDOM_SEED
 import random
 import numpy as np
 import scipy.sparse as sp
@@ -12,7 +13,7 @@ def leiden_from_radius_graph_inplace(
     batch_edges: int = 1_000_000,     # edges per batch pushed to igraph
     resolution: float = 1.0,
     n_iterations: int = -1,           # -1 → until convergence
-    seed: int = 0
+    seed: int = DEFAULT_RANDOM_SEED
 ):
     """
     Leiden clustering from a sparse ε-radius graph with minimal copies.
